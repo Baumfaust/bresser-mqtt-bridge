@@ -16,3 +16,7 @@ __pycache__/
 env/
 venv/
 .env
+
+# Generated certificates
+certs/
+.pytest_cache/

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Bresser-Local-Bridge v0.1
+Bresser-Local-Bridge
 Professional transparent proxy for Bresser 7-in-1 stations (Model 7003220).
 Features: Persistent MQTT, HA Auto-Discovery, and Extended Sensor Mapping.
 """
@@ -25,7 +25,14 @@ MQTT_USER = os.getenv('MQTT_USER', None)
 MQTT_PASS = os.getenv('MQTT_PASS', None)
 DISCOVERY_PREFIX = os.getenv('DISCOVERY_PREFIX', 'homeassistant')
 REAL_SERVER_URL = "https://api.proweatherlive.net"
-CERT_FILE = "/app/certs/server.pem"
+CERT_FILE = os.getenv('CERT_FILE', '/app/certs/server.pem')
+LISTEN_PORT = int(os.getenv('LISTEN_PORT', 443))
+RELAY_TIMEOUT = 5
+# Max. number of response body bytes written to the debug log
+DEBUG_BODY_LIMIT = 4096
+# Hop-by-hop headers that must not be copied between station and cloud
+HOP_HEADERS = {'connection', 'keep-alive', 'transfer-encoding', 'content-length',
+               'content-encoding', 'host', 'accept-encoding', 'te', 'upgrade'}
 
 # --- LOGGING SETUP ---
 logging.basicConfig(
@@ -67,50 +74,62 @@ class WeatherMQTTClient:
         if self.is_connected:
             json_data = json.dumps(data)
             self.client.publish(MQTT_TOPIC, json_data, qos=1)
-            logger.debug("MQTT: Data published {json_data}")
+            logger.debug(f"MQTT: Data published {json_data}")
         else:
             logger.warning("MQTT: Client not connected, data dropped")
 
 mqtt_bridge = WeatherMQTTClient()
 
 # --- AUTO DISCOVERY ---
-def send_discovery(client):
-    """Register all 7-in-1 sensors in Home Assistant."""
-    sensors = [
-        {"id": "indoor_temp", "name": "Indoor Temperature", "unit": "°C", "class": "temperature"},
-        {"id": "indoor_humidity", "name": "Indoor Humidity", "unit": "%", "class": "humidity"},
-        {"id": "outdoor_temp", "name": "Outdoor Temperature", "unit": "°C", "class": "temperature"},
-        {"id": "outdoor_humidity", "name": "Outdoor Humidity", "unit": "%", "class": "humidity"},
-        {"id": "pressure_rel", "name": "Pressure (Rel)", "unit": "hPa", "class": "pressure"},
-        {"id": "pressure_abs", "name": "Pressure (Abs)", "unit": "hPa", "class": "pressure"},
-        {"id": "wind_speed", "name": "Wind Speed", "unit": "m/s", "class": "wind_speed"},
-        {"id": "wind_direction", "name": "Wind Direction", "unit": "°", "class": None},
-        {"id": "wind_gust", "name": "Wind Gust", "unit": "m/s", "class": "wind_speed"},
-        {"id": "rain_rate", "name": "Rain Rate", "unit": "mm/h", "class": "precipitation_intensity"},
-        {"id": "rain_daily", "name": "Rain Daily", "unit": "mm", "class": "precipitation"},
-        {"id": "uv_index", "name": "UV Index", "unit": None, "class": None},
-        {"id": "solar_radiation", "name": "Solar Radiation", "unit": "W/m²", "class": "illuminance"},
-        {"id": "battery_ok", "name": "Battery Status", "unit": None, "class": "battery"}
-    ]
-    
-    for s in sensors:
-        config_topic = f"{DISCOVERY_PREFIX}/sensor/bresser_{s['id']}/config"
+# state_class "measurement" enables long-term statistics in Home Assistant
+SENSORS = [
+    {"id": "indoor_temp", "name": "Indoor Temperature", "unit": "°C", "class": "temperature", "state": "measurement"},
+    {"id": "indoor_humidity", "name": "Indoor Humidity", "unit": "%", "class": "humidity", "state": "measurement"},
+    {"id": "outdoor_temp", "name": "Outdoor Temperature", "unit": "°C", "class": "temperature", "state": "measurement"},
+    {"id": "outdoor_humidity", "name": "Outdoor Humidity", "unit": "%", "class": "humidity", "state": "measurement"},
+    {"id": "pressure_rel", "name": "Pressure (Rel)", "unit": "hPa", "class": "pressure", "state": "measurement"},
+    {"id": "pressure_abs", "name": "Pressure (Abs)", "unit": "hPa", "class": "pressure", "state": "measurement"},
+    {"id": "wind_speed", "name": "Wind Speed", "unit": "m/s", "class": "wind_speed", "state": "measurement"},
+    {"id": "wind_direction", "name": "Wind Direction", "unit": "°", "class": None, "state": None},
+    {"id": "wind_gust", "name": "Wind Gust", "unit": "m/s", "class": "wind_speed", "state": "measurement"},
+    {"id": "rain_rate", "name": "Rain Rate", "unit": "mm/h", "class": "precipitation_intensity", "state": "measurement"},
+    # Daily counter that resets at midnight
+    {"id": "rain_daily", "name": "Rain Daily", "unit": "mm", "class": "precipitation", "state": "total_increasing"},
+    {"id": "uv_index", "name": "UV Index", "unit": "UV index", "class": None, "state": "measurement"},
+    {"id": "solar_radiation", "name": "Solar Radiation", "unit": "W/m²", "class": "irradiance", "state": "measurement"},
+    # Meaning of the raw value (which number is "ok") is not verified yet, so it stays a plain diagnostic value
+    {"id": "battery_ok", "name": "Battery Status", "unit": None, "class": None, "state": None, "category": "diagnostic"},
+]
+
+def build_discovery():
+    """Return (topic, payload) for every sensor's Home Assistant discovery config."""
+    device = {
+        "identifiers": ["bresser_weather_station"],
+        "name": "Bresser Weather Station",
+        "sw_version": APP_VERSION,
+        "manufacturer": "Bresser",
+        "model": "7-in-1 Station (7003220)"
+    }
+    configs = []
+    for s in SENSORS:
         payload = {
-            "name": f"Bresser {s['name']}",
+            # HA prefixes the device name, so this becomes "Bresser Weather Station Indoor Temperature"
+            "name": s['name'],
             "state_topic": MQTT_TOPIC,
             "value_template": f"{{{{ value_json.{s['id']} }}}}",
             "unique_id": f"bresser_ws_{s['id']}",
-            "device": {
-                "identifiers": ["bresser_weather_station"],
-                "name": "Bresser Weather Station",
-                "mqtt_bridge_sw_version": APP_VERSION,
-                "manufacturer": "Bresser",
-                "model": "7-in-1 Station (7003220)"
-            }
+            "device": device
         }
         if s['unit']: payload["unit_of_measurement"] = s['unit']
         if s['class']: payload["device_class"] = s['class']
-        
+        if s['state']: payload["state_class"] = s['state']
+        if s.get('category'): payload["entity_category"] = s['category']
+        configs.append((f"{DISCOVERY_PREFIX}/sensor/bresser_{s['id']}/config", payload))
+    return configs
+
+def send_discovery(client):
+    """Register all 7-in-1 sensors in Home Assistant."""
+    for config_topic, payload in build_discovery():
         json_payload = json.dumps(payload)
         client.publish(config_topic, json_payload, retain=True)
         logger.debug(f"MQTT Discovery: Published topic: {config_topic} payload: {json_payload} ")
@@ -118,17 +137,38 @@ def send_discovery(client):
 
 # --- PROXY HANDLER ---
 class BresserProxy(http.server.BaseHTTPRequestHandler):
+    # Answer like a regular HTTP/1.1 server; every response carries a Content-Length
+    protocol_version = "HTTP/1.1"
+    # Socket timeout so a stalled station cannot block the server
+    timeout = 15
+
     def do_GET(self):
-        # Parse incoming station data
+        self._handle()
+
+    def do_POST(self):
+        self._handle()
+
+    def _handle(self):
+        length = int(self.headers.get('Content-Length') or 0)
+        body = self.rfile.read(length) if length else None
+
+        logger.debug(f"Station request: {self.command} {self.path} from {self.client_address[0]}")
+        logger.debug(f"Station headers: {dict(self.headers)}")
+        if body:
+            logger.debug(f"Station body: {body[:DEBUG_BODY_LIMIT]!r}")
+
+        # Parse incoming station data (query string, or form body on POST)
         query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        if body and not query:
+            query = urllib.parse.parse_qs(body.decode('utf-8', errors='replace'))
         data = self._parse(query)
-        
+
         if data:
             logger.info(f"Captured data for Station {data.get('station_id')}")
             mqtt_bridge.publish(data)
-            
+
         # Relay to the official ProWeatherLive server
-        self._relay()
+        self._relay(body)
 
     def _parse(self, params):
         """Map Bresser query parameters to readable sensor names."""
@@ -156,25 +196,70 @@ class BresserProxy(http.server.BaseHTTPRequestHandler):
                 except (ValueError, IndexError):
                     res[r_key] = params[b_key][0]
         
-        return res if 'station_id' in res else None
+        # Requests carrying only the station id (e.g. forecast polls) hold no sensor data
+        return res if 'station_id' in res and len(res) > 1 else None
 
-    def _relay(self):
+    def _relay(self, body):
         """Transparently forward the request to the real server to keep cloud features working."""
+        # Pass the station's own headers on, so the cloud answers exactly as it would without the bridge.
+        # 'identity' keeps the body uncompressed, so it can be returned byte for byte.
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_HEADERS}
+        headers['Accept-Encoding'] = 'identity'
         try:
-            r = requests.get(f"{REAL_SERVER_URL}{self.path}", timeout=5)
-            self.send_response(r.status_code)
-            for k, v in r.headers.items():
-                if k.lower() not in ['content-encoding', 'transfer-encoding', 'content-length', 'connection']:
-                    self.send_header(k, v)
-            self.end_headers()
-            self.wfile.write(r.content)
+            r = requests.request(self.command, f"{REAL_SERVER_URL}{self.path}", headers=headers,
+                                 data=body, timeout=RELAY_TIMEOUT, allow_redirects=False)
         except Exception as e:
             logger.error(f"Relay error (Cloud unreachable?): {e}")
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(b"success")
+            self._respond(200, [('Content-Type', 'text/plain')], b"success")
+            return
+
+        logger.info(f"Relay: {self.command} {urllib.parse.urlparse(self.path).path} -> "
+                    f"{r.status_code}, {len(r.content)} bytes")
+        logger.debug(f"Cloud headers: {dict(r.headers)}")
+        logger.debug(f"Cloud body: {r.content[:DEBUG_BODY_LIMIT]!r}")
+
+        # requests may still have decoded a compressed body, so length/encoding are always set fresh
+        upstream = [(k, v) for k, v in r.headers.items() if k.lower() not in HOP_HEADERS]
+        self._respond(r.status_code, upstream, r.content)
+
+    def _respond(self, status, headers, payload):
+        """Send a complete response: status line, headers as given (no duplicate Server/Date), exact length."""
+        self.send_response_only(status)
+        names = {k.lower() for k, _ in headers}
+        if 'date' not in names:
+            self.send_header('Date', self.date_time_string())
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header('Content-Length', str(len(payload)))
+        # Embedded HTTP clients usually expect the server to close after one request
+        self.send_header('Connection', 'close')
+        self.close_connection = True
+        self.end_headers()
+        self.wfile.write(payload)
 
     def log_message(self, format, *args): return
+
+# --- TLS SERVER ---
+class BridgeServer(http.server.HTTPServer):
+    """HTTPS server that does the TLS handshake per connection, so failed handshakes are logged."""
+
+    def __init__(self, address, handler, ssl_context):
+        self.ssl_context = ssl_context
+        super().__init__(address, handler)
+
+    def get_request(self):
+        sock, addr = self.socket.accept()
+        sock.settimeout(BresserProxy.timeout)
+        try:
+            return self.ssl_context.wrap_socket(sock, server_side=True), addr
+        except (ssl.SSLError, OSError) as e:
+            logger.warning(f"TLS handshake with {addr[0]} failed: {e}")
+            sock.close()
+            raise
+
+def log_sni(ssl_sock, server_name, ssl_ctx):
+    """Log which host name the client asked for (helps to see what the station contacts)."""
+    logger.debug(f"TLS: client requested server name {server_name!r}")
 
 if __name__ == "__main__":
     if not os.path.exists(CERT_FILE):
@@ -183,14 +268,14 @@ if __name__ == "__main__":
     
     mqtt_bridge.start()
     
-    server = http.server.HTTPServer(('', 443), BresserProxy)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     # Support older station TLS handshake if necessary
-    ctx.set_ciphers('DEFAULT@SECLEVEL=1') 
+    ctx.set_ciphers('DEFAULT@SECLEVEL=1')
     ctx.load_cert_chain(CERT_FILE)
-    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    ctx.sni_callback = log_sni
+    server = BridgeServer(('', LISTEN_PORT), BresserProxy, ctx)
     
-    logger.info(f"🚀 Bresser Bridge v{APP_VERSION}: Listening for data...")
+    logger.info(f"🚀 Bresser Bridge v{APP_VERSION}: Listening on port {LISTEN_PORT}...")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

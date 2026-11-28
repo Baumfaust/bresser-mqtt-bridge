@@ -1,5 +1,5 @@
 # Basis: Python Slim
-FROM python:3.9-slim
+FROM python:3.12-slim
 
 # System-Tools installieren
 # dsniff = enthält arpspoof
@@ -14,7 +14,8 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # Python Libs
-RUN pip install requests paho-mqtt
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
 # Arbeitsverzeichnis
 WORKDIR /app

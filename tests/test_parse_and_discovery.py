@@ -1,0 +1,108 @@
+"""Parameter mapping and Home Assistant discovery (T-M*, T-D*)."""
+import json
+import urllib.parse
+
+import main
+
+# From the Home Assistant docs (MQTT device schema, sensor device classes and units).
+# Hand-maintained: update when HA adds keys or units.
+HA_DEVICE_KEYS = {"identifiers", "connections", "configuration_url", "hw_version", "manufacturer", "model",
+                  "model_id", "name", "serial_number", "suggested_area", "sw_version", "via_device"}
+HA_UNITS = {
+    "temperature": {"°C", "°F", "K"},
+    "humidity": {"%"},
+    "pressure": {"hPa", "mbar", "kPa", "Pa", "bar", "cbar", "inHg", "psi", "mmHg"},
+    "wind_speed": {"m/s", "km/h", "mph", "kn", "ft/s", "Beaufort"},
+    "precipitation_intensity": {"mm/h", "mm/d", "in/h", "in/d"},
+    "precipitation": {"mm", "cm", "in"},
+    "irradiance": {"W/m²", "BTU/(h⋅ft²)"},
+}
+HA_STATE_CLASSES = {"measurement", "total", "total_increasing"}
+
+
+def parse(query):
+    return main.BresserProxy._parse(None, urllib.parse.parse_qs(query))
+
+
+def test_mapping_numbers_and_station_id():
+    """T-M01: numbers become int/float, the station id stays a string."""
+    assert parse("wsid=ABC&tmi=21.5&hui=40&tp1tm=-3.2") == {
+        "station_id": "ABC", "indoor_temp": 21.5, "indoor_humidity": 40, "outdoor_temp": -3.2}
+
+
+def test_mapping_firmware_aliases():
+    """T-M02: both naming schemes (temp / tp1tm etc.) end up in the same field."""
+    assert parse("wsid=A&temp=10.0&wind=3.4") == parse("wsid=A&tp1tm=10.0&tp1wsp=3.4")
+
+
+def test_mapping_without_station_id_is_ignored():
+    """T-M03: requests without wsid are not treated as sensor data."""
+    assert parse("tmi=21.5") is None
+
+
+def test_mapping_keeps_unparsable_values_as_text():
+    """T-M04: odd values do not crash the bridge."""
+    assert parse("wsid=A&tmi=n/a")["indoor_temp"] == "n/a"
+
+
+def test_every_mapped_field_has_a_discovery_entry():
+    """T-D01: no measurement is published without a matching HA sensor (and vice versa)."""
+    query = "&".join(f"{k}=1" for k in ["wsid", "tmi", "hui", "relbi", "absbi", "tp1tm", "tp1hu", "tp1wdir",
+                                       "tp1wsp", "tp1wgu", "tp1rinrte", "tp1rindaly", "tp1uvi", "tp1sod", "tp1bt"])
+    fields = set(parse(query)) - {"station_id"}
+    assert fields == {s["id"] for s in main.SENSORS}
+
+
+def test_discovery_device_uses_only_ha_keys():
+    """T-D02: HA rejects the whole config on unknown device keys (old bug: mqtt_bridge_sw_version)."""
+    for _, payload in main.build_discovery():
+        assert set(payload["device"]) <= HA_DEVICE_KEYS
+        assert payload["device"]["sw_version"] == main.APP_VERSION
+
+
+def test_discovery_units_match_device_class():
+    """T-D03: unit fits the device class (old bug: illuminance with W/m², battery without %)."""
+    for _, payload in main.build_discovery():
+        if "device_class" in payload:
+            assert payload["device_class"] in HA_UNITS, payload["device_class"]
+            assert payload.get("unit_of_measurement") in HA_UNITS[payload["device_class"]], payload["name"]
+
+
+def test_discovery_state_classes():
+    """T-D04: numeric sensors have a valid state_class, so HA keeps long-term statistics."""
+    for _, payload in main.build_discovery():
+        if "state_class" in payload:
+            assert payload["state_class"] in HA_STATE_CLASSES
+    by_id = {p["unique_id"]: p for _, p in main.build_discovery()}
+    assert by_id["bresser_ws_rain_daily"]["state_class"] == "total_increasing"
+    assert by_id["bresser_ws_outdoor_temp"]["state_class"] == "measurement"
+
+
+def test_discovery_topics_ids_and_templates():
+    """T-D05: unique topics/ids, state topic and template point at the published JSON field."""
+    configs = main.build_discovery()
+    topics = [t for t, _ in configs]
+    ids = [p["unique_id"] for _, p in configs]
+
+    assert len(set(topics)) == len(topics) == len(main.SENSORS)
+    assert len(set(ids)) == len(ids)
+    for (topic, payload), sensor in zip(configs, main.SENSORS):
+        assert topic == f"{main.DISCOVERY_PREFIX}/sensor/bresser_{sensor['id']}/config"
+        assert payload["state_topic"] == main.MQTT_TOPIC
+        assert payload["value_template"] == f"{{{{ value_json.{sensor['id']} }}}}"
+        json.dumps(payload)
+
+
+def test_discovery_is_published_retained():
+    """T-D06: configs are retained, so HA finds them again after a restart."""
+    class Recorder:
+        def __init__(self):
+            self.calls = []
+
+        def publish(self, topic, payload, retain=False):
+            self.calls.append((topic, json.loads(payload), retain))
+
+    rec = Recorder()
+    main.send_discovery(rec)
+    assert len(rec.calls) == len(main.SENSORS)
+    assert all(retain for _, _, retain in rec.calls)

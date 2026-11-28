@@ -25,20 +25,9 @@ This bridge utilizes several networking techniques to "liberate" your weather da
 3. **MQTT Bridge**: Extracted sensor data is published as a JSON payload to your MQTT broker.
 
 ## 🔐 Security & Secrets
-To keep your credentials (like MQTT passwords) safe and prevent them from being accidentally pushed to GitHub, this project uses a .env file.
+All site-specific settings (IPs, interface, MQTT credentials) live in a `.env` file that is **not** tracked by Git. `docker-compose.yml` loads it via `env_file: .env`.
 
-1. Create a `.env` file in the root directory:
-```Bash
-MQTT_PASS=your_secure_password
-```
-In your docker-compose.yml, the password is referenced like this:
-
-```YAML
-
-environment:
-  - MQTT_PASS=${MQTT_PASS}
-```
-Note: The `.gitignore` file is already configured to exclude `.env` and the certs/ folder from being tracked by Git.
+Note: The `.gitignore` file is already configured to exclude `.env` and the `certs/` folder from being tracked by Git.
 
 ## 📦 Installation & Setup
 
@@ -52,11 +41,16 @@ cd bresser-mqtt-bridge
 ```
 
 ### 3. Configuration
-Edit the `docker-compose.ymy` file to match your network environment:
-- `MQTT_BROKER`: IP@ of your MQTT broker (e.g., Mosquitto).
-- `TARGET_IP`-: The local IP@ of your Bresser Weather Station.
-- `ROUTER_IP`-: Your network gateway (Router) IP.
+Copy the example file and adjust it to your network:
+```bash
+cp .env.example .env
+```
+- `MQTT_BROKER`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASS`: your MQTT broker (e.g., Mosquitto).
+- `MQTT_TOPIC`: state topic for the sensor data.
+- `TARGET_IP`: The local IP of your Bresser Weather Station.
+- `ROUTER_IP`: Your network gateway (Router) IP.
 - `INTERFACE`: The network interface of your server (e.g., `eth0` or `enp1s0`).
+- `LISTEN_PORT` (optional, default 443): local port of the bridge, if 443 is already used on the host.
 
 ### 4. Build and Deploy
 Since this project uses a custom entrypoint and system tools, you need to build the image locally:
@@ -74,7 +68,8 @@ Check the logs to ensure everything is running correctly:
 ```bash
 docker logs -f bresser_mqtt_bridge
 ```
-You should see `✅ MQTT: Connected successfully` and `🚀 Bresser Bridge v0.1 ready`.
+You should see `✅ MQTT: Connected successfully` and `🚀 Bresser Bridge v<version>: Listening on port 443...`.
+For diagnosis set `LOG_LEVEL=DEBUG` in `.env`: the log then shows every request of the station and the cloud's answer.
 
 ## 📊 Supported Sensors
 - 🌡️ Temperature: Indoor & Outdoor
@@ -87,8 +82,11 @@ You should see `✅ MQTT: Connected successfully` and `🚀 Bresser Bridge v0.1 
 
 ## 🛠 Troubleshooting
 - **Permission Denied**: The bridge requires `privileged: true` to manipulate `iptables`.
-- **Port 443 Conflict**: Ensure no other service (like Nginx) is using Port 443 on the host.
+- **Port 443 Conflict**: If another service (like Nginx) uses port 443 on the host, set `LISTEN_PORT` (e.g. `8443`). The station's traffic is redirected there.
 - **Data Gap**: If sensors stop updating, verify your ARP spoofing status in the logs.
+
+## 🧪 Tests
+See [docs/TESTING.md](docs/TESTING.md) for the automated tests and the test procedure with the real station.
 
 ---
 **Disclaimer**: This project is for private use in local networks only.
