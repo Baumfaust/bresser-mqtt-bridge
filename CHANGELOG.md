@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `docs/PROTOCOL.md`: full description of the station protocol in both directions, with the confidence of each field.
+
 ## 0.6.0 (2026-11-28)
 
 - New sensor **Last Forecast Sync** (timestamp): set when the station received a forecast through the bridge, i.e. the age of the forecast on the display. Topic `<topic>/forecast_sync`, retained.

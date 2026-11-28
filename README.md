@@ -118,16 +118,11 @@ The device **Bresser Weather Station** appears automatically with these sensors:
 
 Older firmware names (`temp`, `hum`, `wind`, …) are mapped as well.
 
-## Station protocol (for contributors)
+## Station protocol
 
-Observed with firmware `C6088A/1.0.1`; the station sends no SNI and does not check the certificate (`TLSv1.2 AES256-SHA256`).
+The station sends its measurements every ~12 s as `GET /api/v01/set?…` and fetches the forecast with `GET /api/v01/get?…`, over TLS 1.2 without certificate check. The forecast must be relayed with the cloud's original chunked framing; the station drops it otherwise.
 
-| Request | Interval | Cloud answer |
-|---|---|---|
-| `GET /api/v01/set?wsid=…&wspw=…&tmi=…&tp1tm=…` (all measurements) | ~12 s | `OK` with `content-length` |
-| `GET /api/v01/get?wsid=…&wspw=…` (forecast) | at start, then periodically | `key=value&…` with `transfer-encoding: chunked`: current weather, 7 days (`wiconcd1…7` icon, `temmaxcd`/`temmincd`, `rinche` rain chance), sun/moon, local time |
-
-The station only accepts the forecast with the original chunked framing. A response re-sent with `Content-Length` is silently dropped: no forecast, no sync icon, and the station retries `/get` every 30 s.
+Every parameter and answer field, with what is confirmed and what is still unknown: **[docs/PROTOCOL.md](docs/PROTOCOL.md)**.
 
 ## Troubleshooting
 
@@ -148,7 +143,7 @@ python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -v
 ```
 
-[docs/TESTING.md](docs/TESTING.md) lists every test case and the procedure for a test with a real station. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+Documentation is in [docs/](docs/): [PROTOCOL.md](docs/PROTOCOL.md) (station protocol) and [TESTING.md](docs/TESTING.md) (test cases, test with a real station). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 Not affiliated with Bresser or ProWeatherLive. For private use in your own network. MIT licensed.
