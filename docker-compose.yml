@@ -6,6 +6,11 @@ services:
     # The station connects here because a local DNS entry points api.proweatherlive.net to this host
     ports:
       - "443:443"
+    # Public resolvers, so the relay always gets the real cloud address, even when the local
+    # DNS entry applies to the whole network (it would otherwise loop back into the bridge)
+    dns:
+      - 9.9.9.9
+      - 1.1.1.1
     stop_signal: SIGTERM
     stop_grace_period: 10s
     # Site-specific settings (MQTT broker and credentials) live in .env (not tracked).

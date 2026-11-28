@@ -85,6 +85,8 @@ def test_container_needs_no_privileges():
     assert "privileged" not in compose
     assert "network_mode" not in compose
     assert '- "443:443"' in compose
+    # Own resolvers: the relay must never resolve the cloud host to the bridge itself
+    assert re.search(r"^    dns:\n      - \d", compose, re.M)
     assert "openssl" in install
     for package in ("dsniff", "iptables", "procps"):
         assert package not in install

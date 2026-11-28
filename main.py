@@ -11,6 +11,7 @@ import urllib.parse
 import json
 import logging
 import os
+import re
 import signal
 import sys
 import requests
@@ -42,6 +43,12 @@ logging.basicConfig(
     datefmt='%Y-%m-%d %H:%M:%S'
 )
 logger = logging.getLogger("WeatherBridge")
+# urllib3 would log every relayed URL again, including the station password
+logging.getLogger("urllib3").setLevel(logging.WARNING)
+
+def redact(text):
+    """Hide the station password (wspw) in anything that is logged."""
+    return re.sub(r"(wspw=)[^&\s']*", r"\1***", text)
 
 # --- PERSISTENT MQTT CLIENT ---
 class WeatherMQTTClient:
@@ -142,6 +149,8 @@ class BresserProxy(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     # Socket timeout so a stalled station cannot block the server
     timeout = 15
+    # Buffer the whole response and send it in one go (one TLS record), like a regular server
+    wbufsize = 65536
 
     def do_GET(self):
         self._handle()
@@ -153,10 +162,10 @@ class BresserProxy(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get('Content-Length') or 0)
         body = self.rfile.read(length) if length else None
 
-        logger.debug(f"Station request: {self.command} {self.path} from {self.client_address[0]}")
+        logger.debug(f"Station request: {self.command} {redact(self.path)} from {self.client_address[0]}")
         logger.debug(f"Station headers: {dict(self.headers)}")
         if body:
-            logger.debug(f"Station body: {body[:DEBUG_BODY_LIMIT]!r}")
+            logger.debug(f"Station body: {redact(repr(body[:DEBUG_BODY_LIMIT]))}")
 
         # Parse incoming station data (query string, or form body on POST)
         query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -219,24 +228,36 @@ class BresserProxy(http.server.BaseHTTPRequestHandler):
         logger.debug(f"Cloud headers: {dict(r.headers)}")
         logger.debug(f"Cloud body: {r.content[:DEBUG_BODY_LIMIT]!r}")
 
-        # requests may still have decoded a compressed body, so length/encoding are always set fresh
+        # Mirror the cloud's framing: the station firmware expects a chunked body where the cloud sends one
+        chunked = 'chunked' in r.headers.get('Transfer-Encoding', '').lower()
         upstream = [(k, v) for k, v in r.headers.items() if k.lower() not in HOP_HEADERS]
-        self._respond(r.status_code, upstream, r.content)
+        self._respond(r.status_code, upstream, r.content, chunked)
 
-    def _respond(self, status, headers, payload):
-        """Send a complete response: status line, headers as given (no duplicate Server/Date), exact length."""
+    def _respond(self, status, headers, payload, chunked=False):
+        """Answer like the cloud does: its headers only (no extra Server header) and the same framing.
+
+        The cloud sends e.g. "content-type, date, connection: close, transfer-encoding: chunked" and the
+        body as one chunk ("2a8\r\n<body>\r\n0\r\n\r\n"). The station did not accept the same body
+        sent with Content-Length instead.
+        """
         self.send_response_only(status)
-        names = {k.lower() for k, _ in headers}
-        if 'date' not in names:
-            self.send_header('Date', self.date_time_string())
+        if 'date' not in {k.lower() for k, _ in headers}:
+            self.send_header('date', self.date_time_string())
         for k, v in headers:
             self.send_header(k, v)
-        self.send_header('Content-Length', str(len(payload)))
-        # Embedded HTTP clients usually expect the server to close after one request
-        self.send_header('Connection', 'close')
+        # The station asks for "Connection: close", the cloud confirms it
+        self.send_header('connection', 'close')
         self.close_connection = True
-        self.end_headers()
-        self.wfile.write(payload)
+        if chunked:
+            self.send_header('transfer-encoding', 'chunked')
+            self.end_headers()
+            if payload:
+                self.wfile.write(f"{len(payload):x}\r\n".encode() + payload + b"\r\n")
+            self.wfile.write(b"0\r\n\r\n")
+        else:
+            self.send_header('content-length', str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
 
     def log_message(self, format, *args): return
 
@@ -252,11 +273,13 @@ class BridgeServer(http.server.HTTPServer):
         sock, addr = self.socket.accept()
         sock.settimeout(BresserProxy.timeout)
         try:
-            return self.ssl_context.wrap_socket(sock, server_side=True), addr
+            conn = self.ssl_context.wrap_socket(sock, server_side=True)
         except (ssl.SSLError, OSError) as e:
             logger.warning(f"TLS handshake with {addr[0]} failed: {e}")
             sock.close()
             raise
+        logger.debug(f"TLS: {addr[0]} connected with {conn.version()} {conn.cipher()[0]}")
+        return conn, addr
 
 def log_sni(ssl_sock, server_name, ssl_ctx):
     """Log which host name the client asked for (helps to see what the station contacts)."""

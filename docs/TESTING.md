@@ -23,7 +23,8 @@ How each piece is tested: a fake ProWeatherLive cloud (plain HTTP, records every
 |---|---|---|
 | **Proxy** (`test_proxy.py`) | | |
 | T-P01 | Upload is published to MQTT and relayed unchanged | Basic function |
-| T-P02 | Response is HTTP/1.1 with exact `Content-Length`, `Connection: close`, no duplicate `Server`/`Date` | Old relay dropped `Content-Length` and answered HTTP/1.0 with duplicate headers. Likely reason the station rejected the relayed forecast |
+| T-P02 | Non-chunked answer: exact `Content-Length`, `Connection: close`, no own `Server` header | Old relay dropped `Content-Length`, answered HTTP/1.0 and added duplicate headers |
+| T-P13 | Chunked cloud answer reaches the station byte for byte like the original (headers, one chunk, lowercase hex length) | Found on the real station: it did not accept the forecast (`/api/v01/get`) when the bridge re-sent the chunked body with `Content-Length` |
 | T-P03 | Cloud headers reach the station | Station may depend on `Content-Type` etc. |
 | T-P04 | Station headers (User-Agent) reach the cloud, body is requested uncompressed | Cloud should answer as without the bridge |
 | T-P05 | POST is relayed with its body | Old version only had `do_GET` (POST → 501) |
@@ -33,6 +34,7 @@ How each piece is tested: a fake ProWeatherLive cloud (plain HTTP, records every
 | T-P09 | Failed TLS handshake is logged with client IP; server keeps running | Old version swallowed handshake errors silently |
 | T-P10 | DEBUG log shows requested host name (SNI), request and cloud answer | Diagnosis on the host |
 | T-P11 | Logged bodies are truncated to `DEBUG_BODY_LIMIT` | Logs stay small |
+| T-P12 | The station password (`wspw`) never appears in the log | Logs may be shared for diagnosis |
 | **Mapping & discovery** (`test_parse_and_discovery.py`) | | |
 | T-M01–04 | Number conversion, firmware aliases (`temp`/`tp1tm`), no `wsid` → ignored, odd values kept as text | |
 | T-D01 | Every mapped field has a discovery entry and vice versa | |

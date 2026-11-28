@@ -44,6 +44,8 @@ class FakeCloud:
         self.status = 200
         self.headers = [("Content-Type", "application/json")]
         self.body = b'{"forecast":"sunny"}'
+        # The real cloud answers /api/v01/get chunked
+        self.chunked = False
         cloud = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -54,12 +56,19 @@ class FakeCloud:
                 cloud.requests.append({"method": self.command, "path": self.path,
                                        "headers": dict(self.headers),
                                        "body": self.rfile.read(length) if length else b""})
-                self.send_response(cloud.status)
+                # Like the real cloud: no Server header
+                self.send_response_only(cloud.status)
+                self.send_header("date", self.date_time_string())
                 for k, v in cloud.headers:
                     self.send_header(k, v)
-                self.send_header("Content-Length", str(len(cloud.body)))
-                self.end_headers()
-                self.wfile.write(cloud.body)
+                if cloud.chunked:
+                    self.send_header("transfer-encoding", "chunked")
+                    self.end_headers()
+                    self.wfile.write(f"{len(cloud.body):x}\r\n".encode() + cloud.body + b"\r\n0\r\n\r\n")
+                else:
+                    self.send_header("Content-Length", str(len(cloud.body)))
+                    self.end_headers()
+                    self.wfile.write(cloud.body)
 
             do_GET = do_POST = _answer
 

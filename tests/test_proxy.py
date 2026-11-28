@@ -26,7 +26,7 @@ def test_upload_is_published_and_relayed(cloud, published, station):
 
 
 def test_response_is_complete_http11(cloud, published, station):
-    """T-P02: exact Content-Length, Connection: close, no duplicate Server/Date headers."""
+    """T-P02: non-chunked cloud answer: exact Content-Length, Connection: close, no own Server header."""
     cloud.body = b"X" * 5000
     status, headers, body = parse_response(station(UPLOAD))
     names = header_names(headers)
@@ -36,8 +36,30 @@ def test_response_is_complete_http11(cloud, published, station):
     assert len(body) == 5000
     assert ("connection", "close") in [(k.lower(), v) for k, v in headers]
     assert names.count("date") == 1
-    assert names.count("server") == 1
+    assert "server" not in names
     assert "transfer-encoding" not in names
+
+
+def test_chunked_answer_is_mirrored_byte_for_byte(cloud, published, station):
+    """T-P13: a chunked cloud answer reaches the station exactly as the real cloud sends it.
+
+    Captured from api.proweatherlive.net (/api/v01/get): headers content-type, date, connection: close,
+    transfer-encoding: chunked; body as one chunk with lowercase hex length. The station did not accept
+    the same body with Content-Length.
+    """
+    cloud.chunked = True
+    cloud.headers = [("content-type", "text/plain; charset=utf-8")]
+    cloud.body = b"blig=%20&wiconcd=15&temavcd=3" + b"x" * 650
+    raw = station(b"GET /api/v01/get?wsid=ABC123&wspw=pw HTTP/1.1\r\nHost: api.proweatherlive.net\r\n"
+                  b"Connection: close\r\n\r\n")
+    head, _, wire_body = raw.partition(b"\r\n\r\n")
+    lines = head.decode().split("\r\n")
+
+    assert lines[0] == "HTTP/1.1 200 OK"
+    assert [line.split(":")[0] for line in lines[1:]] == ["date", "content-type", "connection", "transfer-encoding"]
+    assert "connection: close" in lines and "transfer-encoding: chunked" in lines
+    assert wire_body == f"{len(cloud.body):x}".encode() + b"\r\n" + cloud.body + b"\r\n0\r\n\r\n"
+    assert published == []
 
 
 def test_cloud_headers_are_passed_through(cloud, published, station):
@@ -145,3 +167,13 @@ def test_debug_body_is_truncated(cloud, published, station, caplog):
 
     assert len(body_logs) == 1
     assert len(body_logs[0]) < main.DEBUG_BODY_LIMIT + 50
+
+
+def test_station_password_is_not_logged(cloud, published, station, caplog):
+    """T-P12: the station password (wspw) never appears in the log, not even at DEBUG."""
+    caplog.set_level(logging.DEBUG)
+    station(b"GET /api/v01/set?wsid=PWLTEST&wspw=secret123&tmi=21.5 HTTP/1.1\r\nHost: x\r\n\r\n")
+    log = "\n".join(r.getMessage() for r in caplog.records)
+
+    assert "secret123" not in log
+    assert "wspw=***" in log
