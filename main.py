@@ -5,6 +5,7 @@ Professional transparent proxy for Bresser 7-in-1 stations (Model 7003220).
 Features: Persistent MQTT, HA Auto-Discovery, and Extended Sensor Mapping.
 """
 
+import datetime
 import http.server
 import ssl
 import urllib.parse
@@ -29,6 +30,8 @@ DISCOVERY_PREFIX = os.getenv('DISCOVERY_PREFIX', 'homeassistant')
 # Seconds without new data until HA shows a sensor as unavailable
 EXPIRE_AFTER = int(os.getenv('EXPIRE_AFTER', 600))
 REAL_SERVER_URL = "https://api.proweatherlive.net"
+# Request the station uses to fetch the forecast
+FORECAST_PATH = "/api/v01/get"
 CERT_FILE = os.getenv('CERT_FILE', '/app/certs/server.pem')
 LISTEN_PORT = int(os.getenv('LISTEN_PORT', 443))
 RELAY_TIMEOUT = 5
@@ -92,6 +95,14 @@ class WeatherMQTTClient:
         else:
             logger.warning("MQTT: Client not connected, data dropped")
 
+    def publish_value(self, key, value):
+        """Publish a single retained value (state of the bridge itself, e.g. the last forecast sync)."""
+        if self.is_connected:
+            self.client.publish(f"{MQTT_TOPIC}/{key}", str(value), qos=1, retain=True)
+            logger.debug(f"MQTT: {key} = {value}")
+        else:
+            logger.warning(f"MQTT: Client not connected, {key} dropped")
+
 mqtt_bridge = WeatherMQTTClient()
 
 # --- AUTO DISCOVERY ---
@@ -113,6 +124,10 @@ SENSORS = [
     {"id": "solar_radiation", "name": "Solar Radiation", "unit": "W/m²", "class": "irradiance", "state": "measurement"},
     # Meaning of the raw value (which number is "ok") is not verified yet, so it stays a plain diagnostic value
     {"id": "battery_ok", "name": "Battery Status", "unit": None, "class": None, "state": None, "category": "diagnostic"},
+    # Set by the bridge when the station received a forecast; the cloud builds it on every request, so this is
+    # also the age of the forecast on the display. Fetched far less often than data, so it never expires.
+    {"id": "forecast_sync", "name": "Last Forecast Sync", "unit": None, "class": "timestamp", "state": None,
+     "expire": False, "icon": "mdi:cloud-sync"},
 ]
 
 def build_discovery():
@@ -131,10 +146,11 @@ def build_discovery():
             "name": s['name'],
             "state_topic": f"{MQTT_TOPIC}/{s['id']}",
             "unique_id": f"bresser_ws_{s['id']}",
-            # The station sends every ~12 s; after this the value shows as unavailable instead of stale
-            "expire_after": EXPIRE_AFTER,
             "device": device
         }
+        # The station sends every ~12 s; after this the value shows as unavailable instead of stale
+        if s.get('expire', True): payload["expire_after"] = EXPIRE_AFTER
+        if s.get('icon'): payload["icon"] = s['icon']
         if s['unit']: payload["unit_of_measurement"] = s['unit']
         if s['class']: payload["device_class"] = s['class']
         if s['state']: payload["state_class"] = s['state']
@@ -239,6 +255,13 @@ class BresserProxy(http.server.BaseHTTPRequestHandler):
         chunked = 'chunked' in r.headers.get('Transfer-Encoding', '').lower()
         upstream = [(k, v) for k, v in r.headers.items() if k.lower() not in HOP_HEADERS]
         self._respond(r.status_code, upstream, r.content, chunked)
+
+        if urllib.parse.urlparse(self.path).path == FORECAST_PATH and r.status_code == 200:
+            # Send the buffered answer now, so the sync is only reported once the station really got it
+            self.wfile.flush()
+            synced = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
+            logger.info(f"Forecast delivered to the station ({synced})")
+            mqtt_bridge.publish_value('forecast_sync', synced)
 
     def _respond(self, status, headers, payload, chunked=False):
         """Answer like the cloud does: its headers only (no extra Server header) and the same framing.

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- New sensor **Last Forecast Sync** (timestamp): set when the station received a forecast through the bridge, i.e. the age of the forecast on the display. Topic `<topic>/forecast_sync`, retained.
+
 ## 0.5.0 (2026-11-28)
 
 First version that works end to end with a real station (7003220, firmware `C6088A/1.0.1`): data in Home Assistant, forecast and sync icon on the console.

@@ -50,7 +50,8 @@ def test_every_mapped_field_has_a_discovery_entry():
     query = "&".join(f"{k}=1" for k in ["wsid", "tmi", "hui", "relbi", "absbi", "tp1tm", "tp1hu", "tp1wdir",
                                        "tp1wsp", "tp1wgu", "tp1rinrte", "tp1rindaly", "tp1uvi", "tp1sod", "tp1bt"])
     fields = set(parse(query)) - {"station_id"}
-    assert fields == {s["id"] for s in main.SENSORS}
+    # forecast_sync is set by the bridge itself, not sent by the station
+    assert fields == {s["id"] for s in main.SENSORS} - {"forecast_sync"}
 
 
 def test_discovery_device_uses_only_ha_keys():
@@ -63,7 +64,9 @@ def test_discovery_device_uses_only_ha_keys():
 def test_discovery_units_match_device_class():
     """T-D03: unit fits the device class (old bug: illuminance with W/m², battery without %)."""
     for _, payload in main.build_discovery():
-        if "device_class" in payload:
+        if payload.get("device_class") == "timestamp":
+            assert "unit_of_measurement" not in payload and "state_class" not in payload
+        elif "device_class" in payload:
             assert payload["device_class"] in HA_UNITS, payload["device_class"]
             assert payload.get("unit_of_measurement") in HA_UNITS[payload["device_class"]], payload["name"]
 
@@ -94,7 +97,8 @@ def test_discovery_topics_ids_and_state_topics():
         assert topic == f"{main.DISCOVERY_PREFIX}/sensor/bresser_{sensor['id']}/config"
         assert payload["state_topic"] == f"{main.MQTT_TOPIC}/{sensor['id']}"
         assert "value_template" not in payload
-        assert payload["expire_after"] == main.EXPIRE_AFTER
+        if sensor.get("expire", True):
+            assert payload["expire_after"] == main.EXPIRE_AFTER
         json.dumps(payload)
 
 
@@ -130,3 +134,30 @@ def test_discovery_is_published_retained():
     main.send_discovery(rec)
     assert len(rec.calls) == len(main.SENSORS)
     assert all(retain for _, _, retain in rec.calls)
+
+
+def test_forecast_sync_sensor():
+    """T-D08: 'Last Forecast Sync' is a timestamp that never expires (the forecast is fetched rarely)."""
+    by_id = {p["unique_id"]: p for _, p in main.build_discovery()}
+    sync = by_id["bresser_ws_forecast_sync"]
+
+    assert sync["device_class"] == "timestamp"
+    assert sync["state_topic"] == f"{main.MQTT_TOPIC}/forecast_sync"
+    assert "expire_after" not in sync
+    assert "expire_after" in by_id["bresser_ws_outdoor_temp"]
+
+
+def test_publish_value_is_retained():
+    """T-D09: bridge values are retained, so HA shows the last sync again after a restart."""
+    sent = []
+
+    class Client:
+        def publish(self, topic, payload, qos=0, retain=False):
+            sent.append((topic, payload, retain))
+
+    bridge = main.WeatherMQTTClient()
+    bridge.client = Client()
+    bridge.is_connected = True
+    bridge.publish_value("forecast_sync", "2026-11-28T13:04:41+00:00")
+
+    assert sent == [(f"{main.MQTT_TOPIC}/forecast_sync", "2026-11-28T13:04:41+00:00", True)]

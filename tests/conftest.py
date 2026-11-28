@@ -97,6 +97,8 @@ def published(monkeypatch):
     """Collects everything the bridge would publish to MQTT."""
     sent = []
     monkeypatch.setattr(main.mqtt_bridge, "publish", sent.append)
+    # Single values set by the bridge itself (e.g. forecast_sync) end up as {key: value}
+    monkeypatch.setattr(main.mqtt_bridge, "publish_value", lambda key, value: sent.append({key: value}))
     return sent
 
 

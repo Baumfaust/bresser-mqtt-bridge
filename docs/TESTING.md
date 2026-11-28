@@ -24,6 +24,8 @@ How each piece is tested: a fake ProWeatherLive cloud (plain HTTP, records every
 | **Proxy** (`test_proxy.py`) | | |
 | T-P01 | Upload is published to MQTT and relayed unchanged | Basic function |
 | T-P02 | Non-chunked answer: exact `Content-Length`, `Connection: close`, no own `Server` header | Old relay dropped `Content-Length`, answered HTTP/1.0 and added duplicate headers |
+| T-P14 | After the station got a forecast (`/api/v01/get`, cloud 200), the sync time is published as UTC ISO timestamp | "Last Forecast Sync" sensor in HA |
+| T-P15 | Data uploads, cloud errors and an unreachable cloud do not count as a forecast sync | |
 | T-P13 | Chunked cloud answer reaches the station byte for byte like the original (headers, one chunk, lowercase hex length) | Found on the real station: it did not accept the forecast (`/api/v01/get`) when the bridge re-sent the chunked body with `Content-Length` |
 | T-P03 | Cloud headers reach the station | Station may depend on `Content-Type` etc. |
 | T-P04 | Station headers (User-Agent) reach the cloud, body is requested uncompressed | Cloud should answer as without the bridge |
@@ -43,6 +45,8 @@ How each piece is tested: a fake ProWeatherLive cloud (plain HTTP, records every
 | T-D04 | Valid `state_class` (rain daily: `total_increasing`) | Long-term statistics |
 | T-D05 | Unique topics/ids; each sensor reads its own value topic (no template) and has `expire_after` | Found in HA: with one JSON topic, every message without outdoor values (sensor reconnecting) logged a template warning per sensor |
 | T-D06 | Configs are published retained | Survive an HA restart |
+| T-D08 | "Last Forecast Sync" is a timestamp sensor without `expire_after` | The forecast is fetched far less often than data |
+| T-D09 | Values set by the bridge are retained | HA shows the last sync again after a restart |
 | T-D07 | JSON topic plus one topic per value; values that were not sent get no topic | |
 | **Container** (`test_entrypoint.py`) | | |
 | T-E01 | Entrypoint only creates the certificate and starts the bridge; no `iptables`, `sysctl`, `arpspoof` | Earlier versions used ARP spoofing and changed the host firewall; now a local DNS entry is used |

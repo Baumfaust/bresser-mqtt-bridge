@@ -1,4 +1,5 @@
 """Proxy behaviour towards the station and the cloud (T-P*)."""
+import datetime
 import logging
 import socket
 import time
@@ -59,7 +60,8 @@ def test_chunked_answer_is_mirrored_byte_for_byte(cloud, published, station):
     assert [line.split(":")[0] for line in lines[1:]] == ["date", "content-type", "connection", "transfer-encoding"]
     assert "connection: close" in lines and "transfer-encoding: chunked" in lines
     assert wire_body == f"{len(cloud.body):x}".encode() + b"\r\n" + cloud.body + b"\r\n0\r\n\r\n"
-    assert published == []
+    # No measurements, only the sync time of the forecast
+    assert [list(p) for p in published] == [["forecast_sync"]]
 
 
 def test_cloud_headers_are_passed_through(cloud, published, station):
@@ -177,3 +179,30 @@ def test_station_password_is_not_logged(cloud, published, station, caplog):
 
     assert "secret123" not in log
     assert "wspw=***" in log
+
+
+FORECAST = b"GET /api/v01/get?wsid=ABC123&wspw=pw HTTP/1.1\r\nHost: api.proweatherlive.net\r\nConnection: close\r\n\r\n"
+
+
+def test_forecast_delivery_reports_sync_time(cloud, published, station):
+    """T-P14: after the station got a forecast, the sync time (UTC, ISO 8601) is published."""
+    cloud.chunked = True
+    before = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    station(FORECAST)
+
+    syncs = [p["forecast_sync"] for p in published if "forecast_sync" in p]
+    assert len(syncs) == 1
+    synced = datetime.datetime.fromisoformat(syncs[0])
+    assert synced.tzinfo is not None
+    assert before <= synced <= datetime.datetime.now(datetime.timezone.utc)
+
+
+def test_no_sync_without_forecast(cloud, published, station, monkeypatch):
+    """T-P15: data uploads, cloud errors and an unreachable cloud do not count as a forecast sync."""
+    station(UPLOAD)
+    cloud.status = 500
+    station(FORECAST)
+    monkeypatch.setattr(main, "REAL_SERVER_URL", "http://127.0.0.1:1")
+    station(FORECAST)
+
+    assert not any("forecast_sync" in p for p in published)

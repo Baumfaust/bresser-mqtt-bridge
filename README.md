@@ -97,6 +97,7 @@ Every upload (about every 12 s) is published as:
 
 - `<MQTT_TOPIC>`: JSON with all values, e.g. `{"indoor_temp": 22.5, "outdoor_temp": 1.5, "wind_speed": 0.6, …, "station_id": "PWL…"}`
 - `<MQTT_TOPIC>/<value>`: one topic per value, e.g. `bresser/outdoor_temp` → `1.5`. Values the station did not send (e.g. outdoor values while the outdoor sensor reconnects after a restart) are not published.
+- `<MQTT_TOPIC>/forecast_sync`: time (UTC, ISO 8601) the station last received a forecast through the bridge, retained.
 
 ## Home Assistant
 
@@ -113,6 +114,7 @@ The device **Bresser Weather Station** appears automatically with these sensors:
 | UV index | `tp1uvi` | | |
 | Solar radiation | `tp1sod` | W/m² | About lux / 127 compared to a direct 868 MHz receiver |
 | Battery status | `tp1bt` | | Raw value, `1` seen with a good battery |
+| Last forecast sync | – (set by the bridge) | timestamp | When the station last received a forecast. The cloud builds the forecast on every request, so this is also the age of the forecast on the display. Retained, never expires |
 
 Older firmware names (`temp`, `hum`, `wind`, …) are mapped as well.
 
