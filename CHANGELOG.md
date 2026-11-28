@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-11-28)
 
 - The HA device is now called **Bresser MQTT Bridge** (`DEVICE_NAME`), with manufacturer `bresser-mqtt-bridge` and a link to the project, so it is not mistaken for the station itself. The relayed station's ID appears as the device serial number. Device identifier and entity IDs are unchanged; a name set in the HA UI is kept.
 - `docs/PROTOCOL.md`: full description of the station protocol in both directions, with the confidence of each field.
