@@ -2,14 +2,8 @@
 FROM python:3.12-slim
 
 # System-Tools installieren
-# dsniff = enthält arpspoof
-# iptables = für Port-Redirection
-# iproute2 = für Netzwerk-Checks
 # openssl = für Zertifikats-Generierung
 RUN apt-get update && apt-get install -y \
-    dsniff \
-    iptables \
-    iproute2 \
     openssl \
     && rm -rf /var/lib/apt/lists/*
 

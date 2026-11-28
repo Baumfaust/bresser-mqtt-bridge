@@ -2,7 +2,7 @@
 
 Two levels:
 
-1. **Automated tests** (`tests/`): run on any PC, no station, no Docker, no root. They cover the proxy, the parameter mapping, the Home Assistant discovery and the network setup/cleanup in `entrypoint.sh`.
+1. **Automated tests** (`tests/`): run on any PC, no station, no Docker, no root. They cover the proxy, the parameter mapping, the Home Assistant discovery and the container start/stop.
 2. **Test on the host with the real station**: the only way to see how the station reacts to the bridge (forecast, TLS, upload interval). Procedure below.
 
 ## 1. Automated tests
@@ -13,7 +13,7 @@ python -m venv .venv
 .venv/bin/python -m pytest -v
 ```
 
-`tests/test_entrypoint.py` needs `bash` (Linux, macOS, Git Bash on Windows). It replaces `iptables`, `sysctl`, `arpspoof`, `openssl` and `python3` with stubs that only log their calls, so nothing on the machine is changed.
+Some tests in `tests/test_entrypoint.py` need `bash` (Linux, macOS, Git Bash on Windows) and are skipped without it. They replace `openssl` and `python3` with stubs that only log their calls.
 
 ### Test cases
 
@@ -41,23 +41,19 @@ How each piece is tested: a fake ProWeatherLive cloud (plain HTTP, records every
 | T-D04 | Valid `state_class` (rain daily: `total_increasing`) | Long-term statistics |
 | T-D05 | Unique topics/ids, template points at the published field | |
 | T-D06 | Configs are published retained | Survive an HA restart |
-| **Entrypoint** (`test_entrypoint.py`) | | |
-| T-E01 | Host chains `PREROUTING`/`FORWARD` are never flushed | Old version flushed them and broke Docker's rules on the host |
-| T-E02 | Only the station's port 443 traffic is redirected, own chains `BRESSER_*` | Old rule redirected all HTTPS arriving at the host |
-| T-E03 | `LISTEN_PORT` is used for the redirect | Port 443 may be taken on the host |
-| T-E04 | SIGTERM (`docker stop`) stops python and arpspoof, removes all rules, restores `send_redirects` | Old trap never ran while python was in the foreground |
-| T-E05 | Bridge crash also cleans up | Station keeps its internet access |
-| T-E06 | Leftovers of a killed container are removed before setup | No duplicate rules |
-| T-E07 | `ENABLE_ARP=false` touches no network settings | Later: local DNS entry instead of ARP spoofing |
-| T-E08 | Missing `TARGET_IP` aborts before any change | |
-| T-E09 | Certificate is created once, then kept | |
+| **Container** (`test_entrypoint.py`) | | |
+| T-E01 | Entrypoint only creates the certificate and starts the bridge; no `iptables`, `sysctl`, `arpspoof` | Earlier versions used ARP spoofing and changed the host firewall; now a local DNS entry is used |
+| T-E02 | Python is started with `exec` | It receives `docker stop`'s SIGTERM directly |
+| T-E03 | Certificate is created once, then kept | |
+| T-E04 | No `privileged`, no host network, only port 443 published, no spoofing tools in the image | |
+| T-E05 | SIGTERM stops the bridge within seconds | As PID 1, Python ignores SIGTERM without an explicit handler, `docker stop` would wait for SIGKILL |
 
 The allowed HA device keys and units in `test_parse_and_discovery.py` are taken from the Home Assistant documentation and maintained by hand.
 
 ### Not covered by the automated tests
 
 - The real station: which hosts it contacts, whether it accepts the relayed forecast, its upload interval.
-- Real `iptables`/`arpspoof` on a Linux host (only the calls are checked).
+- The DNS entry and whether the station uses that DNS server.
 - A real Home Assistant (only the discovery payloads are checked).
 - Units and meaning of the station's raw values (wind m/s or km/h, battery value).
 
@@ -65,14 +61,14 @@ The allowed HA device keys and units in `test_parse_and_discovery.py` are taken 
 
 Run with `LOG_LEVEL=DEBUG` in `.env`. The debug log contains the station ID and key from the request, so do not share it publicly.
 
-1. **Before starting:** save the firewall state (`sudo iptables-save > iptables-before.txt`), check that port 443 is free (`sudo ss -tlnp | grep ':443 '`, otherwise set `LISTEN_PORT`), stop any older bridge container.
+1. **Before starting:** port 443 on the host is free (`sudo ss -tlnp | grep ':443 '`), the DNS entry is set (see README), and the bridge host itself still resolves the real address (`dig +short api.proweatherlive.net`).
 2. **Start:** `docker compose up -d --build`, then `docker logs -f bresser_mqtt_bridge`.
-3. **Rules:** `sudo iptables -t nat -S BRESSER_PREROUTING` and `sudo iptables -S BRESSER_FORWARD` show only rules for `TARGET_IP`. Other containers keep working.
-4. **Station:** power-cycle it, so the log shows everything it requests after boot. Let it run for at least one forecast refresh.
-5. **Check:**
+3. **Station:** power-cycle it, so it resolves the name again and the log shows everything it requests after boot. Let it run for at least one forecast refresh.
+4. **Check:**
 
 | Check | Expected | Where |
 |---|---|---|
+| Station uses the DNS entry | query for `api.proweatherlive.net` from the station, answered with the bridge host's IP | DNS server query log |
 | Station connects | `TLS: client requested server name ...` | Log |
 | No TLS rejection | no `TLS handshake with <station> failed` | Log |
 | Sensor data | `Captured data for Station ...` | Log, MQTT topic |
@@ -80,6 +76,4 @@ Run with `LOG_LEVEL=DEBUG` in `.env`. The debug log contains the station ID and 
 | Forecast | Console shows the forecast, symbols update | Station display |
 | Home Assistant | Device "Bresser Weather Station" with sensors and values | HA → Devices |
 
-6. **Stop:** `docker compose down`, then `sudo iptables-save | grep -c BRESSER` must print `0` and the station must keep working.
-
-If something goes wrong: `docker compose down` removes all rules. If a container was killed hard, the next start removes leftovers; `sudo systemctl restart docker` recreates Docker's own rules.
+5. **Stop:** `docker compose stop` (keeps the log), then `docker compose down`. To go back to the original behaviour, remove the DNS entry and restart the station.

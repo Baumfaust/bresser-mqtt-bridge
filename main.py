@@ -11,6 +11,7 @@ import urllib.parse
 import json
 import logging
 import os
+import signal
 import sys
 import requests
 import paho.mqtt.client as mqtt
@@ -275,6 +276,11 @@ if __name__ == "__main__":
     ctx.sni_callback = log_sni
     server = BridgeServer(('', LISTEN_PORT), BresserProxy, ctx)
     
+    # Python runs as PID 1 in the container, which ignores SIGTERM without an explicit handler
+    def stop(signum, frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, stop)
+
     logger.info(f"🚀 Bresser Bridge v{APP_VERSION}: Listening on port {LISTEN_PORT}...")
     try:
         server.serve_forever()
