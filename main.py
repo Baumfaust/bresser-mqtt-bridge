@@ -29,6 +29,9 @@ MQTT_PASS = os.getenv('MQTT_PASS', None)
 DISCOVERY_PREFIX = os.getenv('DISCOVERY_PREFIX', 'homeassistant')
 # Seconds without new data until HA shows a sensor as unavailable
 EXPIRE_AFTER = int(os.getenv('EXPIRE_AFTER', 600))
+# Name of the bridge device in Home Assistant
+DEVICE_NAME = os.getenv('DEVICE_NAME', 'Bresser MQTT Bridge')
+PROJECT_URL = "https://github.com/Baumfaust/bresser-mqtt-bridge"
 REAL_SERVER_URL = "https://api.proweatherlive.net"
 # Request the station uses to fetch the forecast
 FORECAST_PATH = "/api/v01/get"
@@ -65,12 +68,14 @@ class WeatherMQTTClient:
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = self._on_disconnect
         self.is_connected = False
+        # Station ID (wsid) of the station whose data is relayed; known after its first request
+        self.station_id = None
 
     def _on_connect(self, client, userdata, flags, rc, properties=None):
         if rc == 0:
             logger.info("✅ MQTT: Connected successfully")
             self.is_connected = True
-            send_discovery(self.client)
+            send_discovery(self.client, self.station_id)
         else:
             logger.error(f"❌ MQTT: Connection failed (Code {rc})")
 
@@ -103,6 +108,15 @@ class WeatherMQTTClient:
         else:
             logger.warning(f"MQTT: Client not connected, {key} dropped")
 
+    def set_station(self, station_id):
+        """Remember which station is relayed and show it in HA (device serial number) when it changes."""
+        if station_id == self.station_id:
+            return
+        self.station_id = station_id
+        logger.info(f"Relaying station {station_id}")
+        if self.is_connected:
+            send_discovery(self.client, station_id)
+
 mqtt_bridge = WeatherMQTTClient()
 
 # --- AUTO DISCOVERY ---
@@ -130,19 +144,25 @@ SENSORS = [
      "expire": False, "icon": "mdi:cloud-sync"},
 ]
 
-def build_discovery():
+def build_discovery(station_id=None):
     """Return (topic, payload) for every sensor's Home Assistant discovery config."""
+    # The device is the bridge, not the station, so it cannot be mistaken for a native Bresser integration.
+    # The identifier stays as in earlier versions, so updates do not create a second device.
     device = {
         "identifiers": ["bresser_weather_station"],
-        "name": "Bresser Weather Station",
+        "name": DEVICE_NAME,
         "sw_version": APP_VERSION,
-        "manufacturer": "Bresser",
-        "model": "7-in-1 Station (7003220)"
+        "manufacturer": "bresser-mqtt-bridge",
+        "model": "ProWeatherLive bridge for Bresser Wi-Fi stations",
+        "configuration_url": PROJECT_URL
     }
+    if station_id:
+        # Relayed station (its ProWeatherLive ID, never the password)
+        device["serial_number"] = station_id
     configs = []
     for s in SENSORS:
         payload = {
-            # HA prefixes the device name, so this becomes "Bresser Weather Station Indoor Temperature"
+            # HA prefixes the device name, so this becomes "Bresser MQTT Bridge Indoor Temperature"
             "name": s['name'],
             "state_topic": f"{MQTT_TOPIC}/{s['id']}",
             "unique_id": f"bresser_ws_{s['id']}",
@@ -158,9 +178,9 @@ def build_discovery():
         configs.append((f"{DISCOVERY_PREFIX}/sensor/bresser_{s['id']}/config", payload))
     return configs
 
-def send_discovery(client):
+def send_discovery(client, station_id=None):
     """Register all 7-in-1 sensors in Home Assistant."""
-    for config_topic, payload in build_discovery():
+    for config_topic, payload in build_discovery(station_id):
         json_payload = json.dumps(payload)
         client.publish(config_topic, json_payload, retain=True)
         logger.debug(f"MQTT Discovery: Published topic: {config_topic} payload: {json_payload} ")
@@ -198,6 +218,7 @@ class BresserProxy(http.server.BaseHTTPRequestHandler):
 
         if data:
             logger.info(f"Captured data for Station {data.get('station_id')}")
+            mqtt_bridge.set_station(str(data['station_id']))
             mqtt_bridge.publish(data)
 
         # Relay to the official ProWeatherLive server

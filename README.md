@@ -89,6 +89,7 @@ Unplug it briefly so it resolves the name again. Within a minute the log shows `
 | `MQTT_TOPIC` | `bresser` | Base topic |
 | `DISCOVERY_PREFIX` | `homeassistant` | HA discovery prefix |
 | `EXPIRE_AFTER` | `600` | Seconds without data until HA shows a sensor as unavailable |
+| `DEVICE_NAME` | `Bresser MQTT Bridge` | Name of the device in Home Assistant |
 | `LOG_LEVEL` | `INFO` | `DEBUG` logs every station request and the cloud's answer (station password masked) |
 
 ## MQTT
@@ -101,7 +102,7 @@ Every upload (about every 12 s) is published as:
 
 ## Home Assistant
 
-The device **Bresser Weather Station** appears automatically with these sensors:
+The device **Bresser MQTT Bridge** appears automatically (manufacturer `bresser-mqtt-bridge`, link to this repository; the relayed station's ProWeatherLive ID is shown as its serial number) with these sensors:
 
 | Sensor | Station field | Unit | Note |
 |---|---|---|---|

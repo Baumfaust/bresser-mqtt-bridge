@@ -206,3 +206,10 @@ def test_no_sync_without_forecast(cloud, published, station, monkeypatch):
     station(FORECAST)
 
     assert not any("forecast_sync" in p for p in published)
+
+
+def test_upload_tells_the_bridge_which_station_it_relays(cloud, published, station):
+    """T-P16: the station ID of an upload is handed to the MQTT side (device serial number in HA)."""
+    station(UPLOAD)
+
+    assert main.mqtt_bridge.station_id == "ABC123"

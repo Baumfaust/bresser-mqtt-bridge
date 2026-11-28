@@ -26,6 +26,7 @@ How each piece is tested: a fake ProWeatherLive cloud (plain HTTP, records every
 | T-P02 | Non-chunked answer: exact `Content-Length`, `Connection: close`, no own `Server` header | Old relay dropped `Content-Length`, answered HTTP/1.0 and added duplicate headers |
 | T-P14 | After the station got a forecast (`/api/v01/get`, cloud 200), the sync time is published as UTC ISO timestamp | "Last Forecast Sync" sensor in HA |
 | T-P15 | Data uploads, cloud errors and an unreachable cloud do not count as a forecast sync | |
+| T-P16 | An upload hands its station ID to the MQTT side | |
 | T-P13 | Chunked cloud answer reaches the station byte for byte like the original (headers, one chunk, lowercase hex length) | Found on the real station: it did not accept the forecast (`/api/v01/get`) when the bridge re-sent the chunked body with `Content-Length` |
 | T-P03 | Cloud headers reach the station | Station may depend on `Content-Type` etc. |
 | T-P04 | Station headers (User-Agent) reach the cloud, body is requested uncompressed | Cloud should answer as without the bridge |
@@ -47,6 +48,8 @@ How each piece is tested: a fake ProWeatherLive cloud (plain HTTP, records every
 | T-D06 | Configs are published retained | Survive an HA restart |
 | T-D08 | "Last Forecast Sync" is a timestamp sensor without `expire_after` | The forecast is fetched far less often than data |
 | T-D09 | Values set by the bridge are retained | HA shows the last sync again after a restart |
+| T-D10 | The HA device is the bridge (name, manufacturer, project link), not a Bresser product; the relayed station ID is its serial number; identifier unchanged | Avoid confusion with a native station integration |
+| T-D11 | Discovery is re-sent once when the relayed station becomes known or changes | The station ID is only known after the first upload |
 | T-D07 | JSON topic plus one topic per value; values that were not sent get no topic | |
 | **Container** (`test_entrypoint.py`) | | |
 | T-E01 | Entrypoint only creates the certificate and starts the bridge; no `iptables`, `sysctl`, `arpspoof` | Earlier versions used ARP spoofing and changed the host firewall; now a local DNS entry is used |
@@ -81,6 +84,6 @@ Run with `LOG_LEVEL=DEBUG` in `.env`. The debug log contains the station ID and 
 | Sensor data | `Captured data for Station ...` | Log, MQTT topic |
 | Cloud relay | `Relay: GET /... -> 200, n bytes` | Log |
 | Forecast | Console shows the forecast, symbols update | Station display |
-| Home Assistant | Device "Bresser Weather Station" with sensors and values | HA → Devices |
+| Home Assistant | Device "Bresser MQTT Bridge" with sensors whose values update every ~12 s (check the "last changed" time, not only that values exist) | HA → Devices |
 
 5. **Stop:** `docker compose stop` (keeps the log), then `docker compose down`. To go back to the original behaviour, remove the DNS entry and restart the station.

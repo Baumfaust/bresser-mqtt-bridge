@@ -161,3 +161,37 @@ def test_publish_value_is_retained():
     bridge.publish_value("forecast_sync", "2026-11-28T13:04:41+00:00")
 
     assert sent == [(f"{main.MQTT_TOPIC}/forecast_sync", "2026-11-28T13:04:41+00:00", True)]
+
+
+def test_device_is_the_bridge_not_the_station():
+    """T-D10: HA shows a bridge device (not a Bresser product); the relayed station is its serial number."""
+    device = main.build_discovery()[0][1]["device"]
+
+    assert device["name"] == main.DEVICE_NAME == "Bresser MQTT Bridge"
+    assert device["manufacturer"] != "Bresser"
+    assert device["configuration_url"] == main.PROJECT_URL
+    # Kept from earlier versions, so updating does not create a second device
+    assert device["identifiers"] == ["bresser_weather_station"]
+    assert "serial_number" not in device
+
+    device = main.build_discovery("PWLTEST")[0][1]["device"]
+    assert device["serial_number"] == "PWLTEST"
+
+
+def test_discovery_is_resent_when_the_station_changes(monkeypatch):
+    """T-D11: the station ID is added to the device once known, and again only if it changes."""
+    sent = []
+
+    class Client:
+        def publish(self, topic, payload, qos=0, retain=False):
+            sent.append(json.loads(payload)["device"].get("serial_number"))
+
+    bridge = main.WeatherMQTTClient()
+    bridge.client = Client()
+    bridge.is_connected = True
+    bridge.set_station("PWLTEST")
+    bridge.set_station("PWLTEST")
+
+    assert sent == ["PWLTEST"] * len(main.SENSORS)
+    bridge.set_station("PWLOTHER")
+    assert sent[len(main.SENSORS):] == ["PWLOTHER"] * len(main.SENSORS)
