@@ -1,96 +1,152 @@
-# Bresser Weather Station MQTT Bridge 🌦️🛰️
+# Bresser Weather Station MQTT Bridge 🌦️
 
-A local bridge for Bresser/CCL weather stations. This project intercepts HTTPS traffic from your station and forwards it to Home Assistant via MQTT, keeping your data local while maintaining cloud functionality for the console's forecast.
+Get the live data of your Bresser Wi-Fi weather station into Home Assistant (or any MQTT consumer), locally and without polling a cloud API, while the station keeps its forecast from the ProWeatherLive cloud.
 
-## 📡 Compatibility & Hardware
-This bridge was developed and successfully tested with the following hardware:
-- BRESSER 6-Tage 4CAST PRO SF WLAN-Wetterstation 7-in-1 solar (Model: **7003220**)
+The bridge sits between the station and `api.proweatherlive.net`. It reads every measurement the station uploads, publishes it to MQTT with Home Assistant auto-discovery, and relays the request to the real cloud, so the console still shows the forecast, time and sync icon.
 
-Since many Bresser and CCL electronics stations use the same communication protocol `proweatherlive.net`, this bridge is likely compatible with other models as well.
+**Status:** working end to end with the BRESSER 4CAST PRO SF 7-in-1 (**7003220**), firmware `C6088A/1.0.1` (November 2026).
 
-## 🚀 Features
+## How it works
 
-- **100% Local Data**: No cloud dependency for your automation 🏠.
-- **Homeassistant Auto-Discovery**: Sensors appear automatically in Home Assistant with correct units and device classes 🤖.
-- **Transparent Proxy**: Maintains console functionality (forecasts/icons) by relaying traffic to the original servers 🔄.
-- **Persistent MQTT**: High-performance connection handling with automatic reconnection logic .
-- **Dockerized**: Easy deployment on any Linux-based system (Arch, Debian, Raspberry Pi) 🐳.
+```
+                      DNS: api.proweatherlive.net -> bridge host (only for the station)
+ ┌──────────┐  HTTPS  ┌─────────────────┐  HTTPS  ┌────────────────────────┐
+ │ Station  │ ──────► │  bridge (443)   │ ──────► │ api.proweatherlive.net │
+ │ (Wi-Fi)  │ ◄────── │                 │ ◄────── │      (real cloud)      │
+ └──────────┘ forecast└────────┬────────┘ forecast└────────────────────────┘
+                               │ MQTT
+                               ▼
+                    broker → Home Assistant
+```
 
-## 🛠 How it Works
+1. **Local DNS entry**: your DNS server answers `api.proweatherlive.net` with the IP of the bridge host for the station. No ARP spoofing, no firewall rules, no privileged container.
+2. **TLS**: the station connects to the bridge on port 443. The bridge uses a self-signed certificate; the station firmware does not validate certificates.
+3. **MQTT**: measurements are published as JSON and as one topic per value. Home Assistant picks them up through MQTT discovery.
+4. **Relay**: the request goes on to the real cloud and the answer comes back to the station unchanged (same headers, same chunked framing; the station rejects anything else). If the cloud is unreachable, the station gets `success` and the data still reaches MQTT.
 
-1. **Local DNS entry**: Your local DNS server (e.g. AdGuard Home or Pi-hole) answers `api.proweatherlive.net` with the IP of the bridge host, for the station only. No changes to the network or the host firewall are needed.
-2. **TLS termination**: The station connects to the bridge on port 443. The bridge uses a self-signed certificate, which the station's firmware accepts.
-3. **MQTT Bridge**: Extracted sensor data is published as a JSON payload to your MQTT broker.
-4. **Relay**: The request is forwarded to the real ProWeatherLive server and its answer (e.g. the forecast) is passed back to the station. If the cloud is unreachable, the station still gets a `success` answer and the data still reaches MQTT.
+## Requirements
 
-### DNS entry (AdGuard Home)
-In AdGuard Home under *Filters → Custom filtering rules* (replace the IPs with your bridge host and your station):
+- A Linux host in the same network as the station with **Docker** and **Docker Compose**, and **port 443 free**.
+- An **MQTT broker** (e.g. Mosquitto). With Home Assistant: the MQTT integration.
+- A **local DNS server the station uses** where you can override one host name: AdGuard Home, Pi-hole, OpenWrt/dnsmasq, or your router's local DNS records. "The station uses it" usually means the router hands it out via DHCP.
+
+## Setup
+
+### 1. Get the code and configure
+
+```bash
+git clone https://github.com/Baumfaust/bresser-mqtt-bridge.git
+cd bresser-mqtt-bridge
+cp .env.example .env
+nano .env          # MQTT broker, user and password
+```
+
+### 2. Start the bridge
+
+```bash
+docker compose up -d --build
+docker logs -f bresser_mqtt_bridge
+```
+
+Expected: `✅ MQTT: Connected successfully`, `📡 HA Discovery: Sensors registered`, `🚀 Bresser Bridge v…: Listening on port 443...`. A self-signed certificate is created in `./certs` on first start.
+
+### 3. Point the station to the bridge (DNS)
+
+Find the station's IP in your router's DHCP list. Then, with `192.168.1.2` = bridge host and `192.168.1.121` = station:
+
+**AdGuard Home** (recommended, can limit the rule to the station): *Filters → Custom filtering rules*
 
 ```
 ||api.proweatherlive.net^$dnsrewrite=192.168.1.2,client=192.168.1.121
 ```
 
-`client=` limits the rewrite to the station. The bridge host itself must keep resolving the real address, otherwise the relay would loop back to the bridge. The station must use this DNS server (usually handed out by the router via DHCP).
+Check it with the *Check* box on the same page (host `api.proweatherlive.net`, client = station IP → "Rewrite rule is applied"). AdGuard only sees individual clients if they ask it directly; if all queries show the router as client, the router forwards to AdGuard and `client=` cannot match. Then let the router hand out AdGuard as DNS server via DHCP (OpenWrt: `uci add_list dhcp.lan.dhcp_option="6,<adguard-ip>"`, `uci commit dhcp`, `/etc/init.d/dnsmasq restart`).
 
-## 🔐 Security & Secrets
-All site-specific settings (MQTT broker and credentials) live in a `.env` file that is **not** tracked by Git. `docker-compose.yml` loads it via `env_file: .env`.
+**Pi-hole**: *Local DNS → DNS Records*: `api.proweatherlive.net` → `192.168.1.2`.
 
-Note: The `.gitignore` file is already configured to exclude `.env` and the `certs/` folder from being tracked by Git.
-
-## 📦 Installation & Setup
-
-### 1. Prerequisites
-Ensure you have **Docker** and **Docker Compose** installed on your host system.
-
-### 2. Clone the Repository
-```bash
-git clone https://github.com/Baumfaust/bresser-mqtt-bridge.git
-cd bresser-mqtt-bridge
-```
-
-### 3. Configuration
-Copy the example file and adjust it to your network:
-```bash
-cp .env.example .env
-```
-- `MQTT_BROKER`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASS`: your MQTT broker (e.g., Mosquitto).
-- `MQTT_TOPIC`: state topic for the sensor data.
-
-### 4. Build and Deploy
-Build the image locally:
+**OpenWrt / dnsmasq**:
 
 ```bash
-# Build the Docker image
-docker compose build
-
-# Start the bridge in detached mode
-docker compose up -d
+uci add_list dhcp.@dnsmasq[0].address='/api.proweatherlive.net/192.168.1.2'
+uci commit dhcp && /etc/init.d/dnsmasq restart
 ```
 
-### 5. Verify the Connection
-Check the logs to ensure everything is running correctly:
+Pi-hole and dnsmasq rules apply to all devices in the network. That is fine for the bridge itself: the container uses public DNS servers (`dns:` in `docker-compose.yml`), so its relay always reaches the real cloud.
+
+### 4. Restart the station
+
+Unplug it briefly so it resolves the name again. Within a minute the log shows `Captured data for Station …` and `Relay: GET /api/v01/get -> 200`, and the console shows the sync icon and the forecast.
+
+**To undo**: remove the DNS rule and restart the station. It talks to the cloud directly again.
+
+## Configuration (`.env`)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MQTT_BROKER` | `localhost` | Broker host (from the container: use the host's LAN IP, not `localhost`) |
+| `MQTT_PORT` | `1883` | Broker port |
+| `MQTT_USER`, `MQTT_PASS` | – | Broker credentials |
+| `MQTT_TOPIC` | `bresser` | Base topic |
+| `DISCOVERY_PREFIX` | `homeassistant` | HA discovery prefix |
+| `EXPIRE_AFTER` | `600` | Seconds without data until HA shows a sensor as unavailable |
+| `LOG_LEVEL` | `INFO` | `DEBUG` logs every station request and the cloud's answer (station password masked) |
+
+## MQTT
+
+Every upload (about every 12 s) is published as:
+
+- `<MQTT_TOPIC>`: JSON with all values, e.g. `{"indoor_temp": 22.5, "outdoor_temp": 1.5, "wind_speed": 0.6, …, "station_id": "PWL…"}`
+- `<MQTT_TOPIC>/<value>`: one topic per value, e.g. `bresser/outdoor_temp` → `1.5`. Values the station did not send (e.g. outdoor values while the outdoor sensor reconnects after a restart) are not published.
+
+## Home Assistant
+
+The device **Bresser Weather Station** appears automatically with these sensors:
+
+| Sensor | Station field | Unit | Note |
+|---|---|---|---|
+| Indoor temperature / humidity | `tmi`, `hui` | °C, % | |
+| Outdoor temperature / humidity | `tp1tm`, `tp1hu` | °C, % | |
+| Pressure (rel / abs) | `relbi`, `absbi` | hPa | |
+| Wind speed / gust | `tp1wsp`, `tp1wgu` | m/s | Unit assumed, not yet verified against the console |
+| Wind direction | `tp1wdir` | ° | |
+| Rain rate / rain daily | `tp1rinrte`, `tp1rindaly` | mm/h, mm | |
+| UV index | `tp1uvi` | | |
+| Solar radiation | `tp1sod` | W/m² | About lux / 127 compared to a direct 868 MHz receiver |
+| Battery status | `tp1bt` | | Raw value, `1` seen with a good battery |
+
+Older firmware names (`temp`, `hum`, `wind`, …) are mapped as well.
+
+## Station protocol (for contributors)
+
+Observed with firmware `C6088A/1.0.1`; the station sends no SNI and does not check the certificate (`TLSv1.2 AES256-SHA256`).
+
+| Request | Interval | Cloud answer |
+|---|---|---|
+| `GET /api/v01/set?wsid=…&wspw=…&tmi=…&tp1tm=…` (all measurements) | ~12 s | `OK` with `content-length` |
+| `GET /api/v01/get?wsid=…&wspw=…` (forecast) | at start, then periodically | `key=value&…` with `transfer-encoding: chunked`: current weather, 7 days (`wiconcd1…7` icon, `temmaxcd`/`temmincd`, `rinche` rain chance), sun/moon, local time |
+
+The station only accepts the forecast with the original chunked framing. A response re-sent with `Content-Length` is silently dropped: no forecast, no sync icon, and the station retries `/get` every 30 s.
+
+## Troubleshooting
+
+- **No requests in the log**: check in the DNS server's query log that the station asks it and gets the bridge's IP for `api.proweatherlive.net`. Restart the station afterwards.
+- **Data arrives, but no forecast / no sync icon**: run with `LOG_LEVEL=DEBUG` and check that `/api/v01/get` gets `-> 200`. Open an issue with the log (the station password is masked, but the station ID is visible).
+- **`TLS handshake with … failed: … BAD_RECORD_MAC`** now and then: the station retries immediately and succeeds; no data is lost.
+- **Port 443 in use**: the station always connects to 443, so the service using it must move.
+
+## Security
+
+- The station sends its ProWeatherLive ID and password in every request. The bridge forwards them to the real cloud exactly like the station would; it does not store them. Logs mask the password.
+- The certificate is self-signed and only used towards the station. Run the bridge in your local network only.
+
+## Development
+
 ```bash
-docker logs -f bresser_mqtt_bridge
+python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest -v
 ```
-You should see `✅ MQTT: Connected successfully` and `🚀 Bresser Bridge v<version>: Listening on port 443...`.
-For diagnosis set `LOG_LEVEL=DEBUG` in `.env`: the log then shows every request of the station and the cloud's answer.
 
-## 📊 Supported Sensors
-- 🌡️ Temperature: Indoor & Outdoor
-- 💧 Humidity: Indoor & Outdoor
-- 🎈 Pressure: Relative air pressure
-- 💨 Wind: Speed and Gusts
-- 🌧️ Rain: Hourly and Daily rates
-- ☀️ Solar: UV Index and Solar Radiation
-- 🔋 System: Battery status and Station ID
-
-## 🛠 Troubleshooting
-- **No requests in the log**: Check in the DNS server's query log that the station asks it at all and gets the bridge host's IP for `api.proweatherlive.net`. Restart the station afterwards, it may cache the old address.
-- **Port 443 Conflict**: The bridge needs port 443 on the host, because the station always connects to 443. Another service (like Nginx) on 443 must be moved, or must forward the station's requests.
-- **`TLS handshake with … failed`**: The station rejects the certificate for that connection. Set `LOG_LEVEL=DEBUG` to see the requested host name.
-
-## 🧪 Tests
-See [docs/TESTING.md](docs/TESTING.md) for the automated tests and the test procedure with the real station.
+[docs/TESTING.md](docs/TESTING.md) lists every test case and the procedure for a test with a real station. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ---
-**Disclaimer**: This project is for private use in local networks only.
+Not affiliated with Bresser or ProWeatherLive. For private use in your own network. MIT licensed.

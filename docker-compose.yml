@@ -17,6 +17,6 @@ services:
     # Copy .env.example to .env and adjust it.
     env_file: .env
     environment:
-      - APP_VERSION=0.4.0
+      - APP_VERSION=0.5.0
     volumes:
       - ./certs:/app/certs

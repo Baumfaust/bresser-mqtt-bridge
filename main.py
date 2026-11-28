@@ -20,12 +20,14 @@ import paho.mqtt.client as mqtt
 # --- CONFIGURATION ---
 APP_VERSION = os.getenv('APP_VERSION', 'dev')
 LOG_LEVEL = os.getenv('LOG_LEVEL', 'INFO').upper()
-MQTT_BROKER = os.getenv('MQTT_BROKER', '192.168.178.2')
+MQTT_BROKER = os.getenv('MQTT_BROKER', 'localhost')
 MQTT_PORT = int(os.getenv('MQTT_PORT', 1883))
-MQTT_TOPIC = os.getenv('MQTT_TOPIC', 'home/weather/bresser')
+MQTT_TOPIC = os.getenv('MQTT_TOPIC', 'bresser')
 MQTT_USER = os.getenv('MQTT_USER', None)
 MQTT_PASS = os.getenv('MQTT_PASS', None)
 DISCOVERY_PREFIX = os.getenv('DISCOVERY_PREFIX', 'homeassistant')
+# Seconds without new data until HA shows a sensor as unavailable
+EXPIRE_AFTER = int(os.getenv('EXPIRE_AFTER', 600))
 REAL_SERVER_URL = "https://api.proweatherlive.net"
 CERT_FILE = os.getenv('CERT_FILE', '/app/certs/server.pem')
 LISTEN_PORT = int(os.getenv('LISTEN_PORT', 443))
@@ -82,6 +84,10 @@ class WeatherMQTTClient:
         if self.is_connected:
             json_data = json.dumps(data)
             self.client.publish(MQTT_TOPIC, json_data, qos=1)
+            # One topic per value as well: a value the station did not send (e.g. outdoor values while
+            # the outdoor sensor reconnects) is simply not published instead of breaking a template
+            for key, value in data.items():
+                self.client.publish(f"{MQTT_TOPIC}/{key}", str(value), qos=1)
             logger.debug(f"MQTT: Data published {json_data}")
         else:
             logger.warning("MQTT: Client not connected, data dropped")
@@ -123,9 +129,10 @@ def build_discovery():
         payload = {
             # HA prefixes the device name, so this becomes "Bresser Weather Station Indoor Temperature"
             "name": s['name'],
-            "state_topic": MQTT_TOPIC,
-            "value_template": f"{{{{ value_json.{s['id']} }}}}",
+            "state_topic": f"{MQTT_TOPIC}/{s['id']}",
             "unique_id": f"bresser_ws_{s['id']}",
+            # The station sends every ~12 s; after this the value shows as unavailable instead of stale
+            "expire_after": EXPIRE_AFTER,
             "device": device
         }
         if s['unit']: payload["unit_of_measurement"] = s['unit']

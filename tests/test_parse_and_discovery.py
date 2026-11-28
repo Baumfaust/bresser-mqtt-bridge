@@ -78,8 +78,12 @@ def test_discovery_state_classes():
     assert by_id["bresser_ws_outdoor_temp"]["state_class"] == "measurement"
 
 
-def test_discovery_topics_ids_and_templates():
-    """T-D05: unique topics/ids, state topic and template point at the published JSON field."""
+def test_discovery_topics_ids_and_state_topics():
+    """T-D05: unique topics/ids; each sensor reads its own value topic, no template, expires when stale.
+
+    Found in HA: with one JSON topic and value_json templates, every message without the outdoor
+    values (outdoor sensor reconnecting) logged a template warning per sensor.
+    """
     configs = main.build_discovery()
     topics = [t for t, _ in configs]
     ids = [p["unique_id"] for _, p in configs]
@@ -88,9 +92,29 @@ def test_discovery_topics_ids_and_templates():
     assert len(set(ids)) == len(ids)
     for (topic, payload), sensor in zip(configs, main.SENSORS):
         assert topic == f"{main.DISCOVERY_PREFIX}/sensor/bresser_{sensor['id']}/config"
-        assert payload["state_topic"] == main.MQTT_TOPIC
-        assert payload["value_template"] == f"{{{{ value_json.{sensor['id']} }}}}"
+        assert payload["state_topic"] == f"{main.MQTT_TOPIC}/{sensor['id']}"
+        assert "value_template" not in payload
+        assert payload["expire_after"] == main.EXPIRE_AFTER
         json.dumps(payload)
+
+
+def test_publish_sends_json_and_one_topic_per_value():
+    """T-D07: the JSON topic stays for other consumers; only values that were sent get a value topic."""
+    sent = []
+
+    class Client:
+        def publish(self, topic, payload, qos=0, retain=False):
+            sent.append((topic, payload))
+
+    bridge = main.WeatherMQTTClient()
+    bridge.client = Client()
+    bridge.is_connected = True
+    bridge.publish({"indoor_temp": 22.5, "indoor_humidity": 28, "station_id": "ABC"})
+
+    assert sent[0] == (main.MQTT_TOPIC, json.dumps({"indoor_temp": 22.5, "indoor_humidity": 28, "station_id": "ABC"}))
+    assert (f"{main.MQTT_TOPIC}/indoor_temp", "22.5") in sent
+    assert (f"{main.MQTT_TOPIC}/indoor_humidity", "28") in sent
+    assert not any(t == f"{main.MQTT_TOPIC}/outdoor_temp" for t, _ in sent)
 
 
 def test_discovery_is_published_retained():

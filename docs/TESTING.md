@@ -41,8 +41,9 @@ How each piece is tested: a fake ProWeatherLive cloud (plain HTTP, records every
 | T-D02 | Device block uses only keys HA accepts, `sw_version` is set | Old `mqtt_bridge_sw_version` made HA reject every sensor config |
 | T-D03 | Unit fits the device class | Old: `illuminance` with W/m², `battery` without % |
 | T-D04 | Valid `state_class` (rain daily: `total_increasing`) | Long-term statistics |
-| T-D05 | Unique topics/ids, template points at the published field | |
+| T-D05 | Unique topics/ids; each sensor reads its own value topic (no template) and has `expire_after` | Found in HA: with one JSON topic, every message without outdoor values (sensor reconnecting) logged a template warning per sensor |
 | T-D06 | Configs are published retained | Survive an HA restart |
+| T-D07 | JSON topic plus one topic per value; values that were not sent get no topic | |
 | **Container** (`test_entrypoint.py`) | | |
 | T-E01 | Entrypoint only creates the certificate and starts the bridge; no `iptables`, `sysctl`, `arpspoof` | Earlier versions used ARP spoofing and changed the host firewall; now a local DNS entry is used |
 | T-E02 | Python is started with `exec` | It receives `docker stop`'s SIGTERM directly |
